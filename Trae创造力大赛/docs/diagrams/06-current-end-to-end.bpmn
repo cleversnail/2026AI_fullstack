@@ -1,0 +1,433 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  id="Definitions_ZhengHeng"
+  targetNamespace="http://bpmn.io/schema/bpmn"
+  exporter="Codex"
+  exporterVersion="1.0">
+  <bpmn:process id="Process_ZhengHeng" name="证衡医学结论审查主流程" isExecutable="false">
+    <bpmn:documentation>
+      证衡当前目标端到端流程。用户先形成可审查 Claim，再导入文字层 PDF，
+      经模型结构化抽取、引用回查和人工核验后，由确定性规则输出审查状态并导出报告。
+    </bpmn:documentation>
+
+    <bpmn:startEvent id="StartEvent_OpenApp" name="打开证衡">
+      <bpmn:outgoing>Flow_OpenToRestore</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:userTask id="Task_RestoreWorkspace" name="恢复本地工作区">
+      <bpmn:documentation>从 IndexedDB 恢复 Claim、StudyRecord 和 AuditResult。</bpmn:documentation>
+      <bpmn:incoming>Flow_OpenToRestore</bpmn:incoming>
+      <bpmn:outgoing>Flow_RestoreToHasWorkspace</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_HasWorkspace" name="有可恢复工作区？">
+      <bpmn:incoming>Flow_RestoreToHasWorkspace</bpmn:incoming>
+      <bpmn:outgoing>Flow_HasWorkspaceToEditClaim</bpmn:outgoing>
+      <bpmn:outgoing>Flow_NoWorkspaceToDemo</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:userTask id="Task_LoadDemo" name="加载预置案例或新建结论">
+      <bpmn:documentation>目标设计为首次访问自动加载演示案例；当前实现需要用户手动加载。</bpmn:documentation>
+      <bpmn:incoming>Flow_NoWorkspaceToDemo</bpmn:incoming>
+      <bpmn:outgoing>Flow_DemoToEditClaim</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:userTask id="Task_EditClaim" name="编辑 ClaimSpec / PICO">
+      <bpmn:documentation>填写结论文本、人群、干预、对照、结局、时点和预期效应方向。</bpmn:documentation>
+      <bpmn:incoming>Flow_HasWorkspaceToEditClaim</bpmn:incoming>
+      <bpmn:incoming>Flow_DemoToEditClaim</bpmn:incoming>
+      <bpmn:incoming>Flow_FixClaimToEditClaim</bpmn:incoming>
+      <bpmn:outgoing>Flow_EditClaimToClaimValid</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_ClaimValid" name="Claim 可审查？">
+      <bpmn:incoming>Flow_EditClaimToClaimValid</bpmn:incoming>
+      <bpmn:outgoing>Flow_ClaimValidToImportPdf</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ClaimInvalidToFix</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:userTask id="Task_FixClaim" name="补充范围并收窄结论">
+      <bpmn:documentation>五个范围字段必须明确，模糊结论不得进入审查。</bpmn:documentation>
+      <bpmn:incoming>Flow_ClaimInvalidToFix</bpmn:incoming>
+      <bpmn:outgoing>Flow_FixClaimToEditClaim</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:userTask id="Task_ImportPdf" name="选择文字层 PDF">
+      <bpmn:documentation>当前一次导入一篇；目标范围为一组 3 至 6 篇 RCT。</bpmn:documentation>
+      <bpmn:incoming>Flow_ClaimValidToImportPdf</bpmn:incoming>
+      <bpmn:incoming>Flow_ParseFailureToImportPdf</bpmn:incoming>
+      <bpmn:outgoing>Flow_ImportToParsePdf</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:serviceTask id="Task_ParsePdf" name="校验并解析 PDF（/api/upload）">
+      <bpmn:documentation>检查大小和文件头，使用 PDF.js 提取逐页文字。当前解析发生在 Hono 服务端。</bpmn:documentation>
+      <bpmn:incoming>Flow_ImportToParsePdf</bpmn:incoming>
+      <bpmn:outgoing>Flow_ParseToParseValid</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_ParseValid" name="PDF 可解析？">
+      <bpmn:incoming>Flow_ParseToParseValid</bpmn:incoming>
+      <bpmn:outgoing>Flow_ParseValidToExtract</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ParseInvalidToFailure</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:userTask id="Task_ParseFailure" name="查看失败原因并重试或换文件">
+      <bpmn:incoming>Flow_ParseInvalidToFailure</bpmn:incoming>
+      <bpmn:outgoing>Flow_ParseFailureToImportPdf</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:serviceTask id="Task_ExtractStudy" name="结构化抽取（/api/extract）">
+      <bpmn:documentation>调用 OpenAI 兼容模型，输出 StudyRecord JSON，并使用 Zod 校验。</bpmn:documentation>
+      <bpmn:incoming>Flow_ParseValidToExtract</bpmn:incoming>
+      <bpmn:outgoing>Flow_ExtractToModelValid</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_ModelValid" name="模型可用且输出合法？">
+      <bpmn:incoming>Flow_ExtractToModelValid</bpmn:incoming>
+      <bpmn:outgoing>Flow_ModelValidToQuoteVerify</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ModelInvalidToManual</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:userTask id="Task_ManualFallback" name="人工补录或稍后重试">
+      <bpmn:documentation>模型不可用时仍应允许已有案例、人工字段、规则审查和导出继续工作。</bpmn:documentation>
+      <bpmn:incoming>Flow_ModelInvalidToManual</bpmn:incoming>
+      <bpmn:outgoing>Flow_ManualToVerifyFields</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:serviceTask id="Task_VerifyQuotes" name="回查页码和原文引用">
+      <bpmn:documentation>将引用规范化后与指定页文本匹配，失败项必须告警并降级。</bpmn:documentation>
+      <bpmn:incoming>Flow_ModelValidToQuoteVerify</bpmn:incoming>
+      <bpmn:outgoing>Flow_QuoteVerifyToQuoteValid</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_QuoteValid" name="所有引用可定位？">
+      <bpmn:incoming>Flow_QuoteVerifyToQuoteValid</bpmn:incoming>
+      <bpmn:outgoing>Flow_QuoteValidToVerifyFields</bpmn:outgoing>
+      <bpmn:outgoing>Flow_QuoteInvalidToMarkMissing</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_MarkMissing" name="标记未报告并记录警告">
+      <bpmn:incoming>Flow_QuoteInvalidToMarkMissing</bpmn:incoming>
+      <bpmn:outgoing>Flow_MarkMissingToVerifyFields</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:userTask id="Task_VerifyFields" name="逐字段核验证据">
+      <bpmn:documentation>用户查看原文，确认、修改或标记未报告，不以模型值替代人工核验。</bpmn:documentation>
+      <bpmn:incoming>Flow_QuoteValidToVerifyFields</bpmn:incoming>
+      <bpmn:incoming>Flow_MarkMissingToVerifyFields</bpmn:incoming>
+      <bpmn:incoming>Flow_ManualToVerifyFields</bpmn:incoming>
+      <bpmn:incoming>Flow_FixFieldsToVerifyFields</bpmn:incoming>
+      <bpmn:outgoing>Flow_VerifyFieldsToFieldsValid</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_FieldsValid" name="关键字段全部确认？">
+      <bpmn:incoming>Flow_VerifyFieldsToFieldsValid</bpmn:incoming>
+      <bpmn:outgoing>Flow_FieldsValidToAudit</bpmn:outgoing>
+      <bpmn:outgoing>Flow_FieldsInvalidToFix</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:userTask id="Task_FixFields" name="修改字段或标记未报告">
+      <bpmn:incoming>Flow_FieldsInvalidToFix</bpmn:incoming>
+      <bpmn:outgoing>Flow_FixFieldsToVerifyFields</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:scriptTask id="Task_Audit" name="执行确定性审查规则">
+      <bpmn:documentation>
+        纯函数 auditEvidence(claim, studies, rulesVersion) 输出支持、条件支持、冲突、
+        不可比较或证据不足，并生成理由、缺失字段和追问清单。
+      </bpmn:documentation>
+      <bpmn:incoming>Flow_FieldsValidToAudit</bpmn:incoming>
+      <bpmn:outgoing>Flow_AuditToReview</bpmn:outgoing>
+    </bpmn:scriptTask>
+
+    <bpmn:userTask id="Task_ReviewResult" name="查看审查状态、理由与追问">
+      <bpmn:incoming>Flow_AuditToReview</bpmn:incoming>
+      <bpmn:outgoing>Flow_ReviewToExport</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:userTask id="Task_ExportReport" name="导出可回查 Markdown 报告">
+      <bpmn:incoming>Flow_ReviewToExport</bpmn:incoming>
+      <bpmn:outgoing>Flow_ExportToEnd</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:endEvent id="EndEvent_Complete" name="审查闭环完成">
+      <bpmn:incoming>Flow_ExportToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_OpenToRestore" sourceRef="StartEvent_OpenApp" targetRef="Task_RestoreWorkspace" />
+    <bpmn:sequenceFlow id="Flow_RestoreToHasWorkspace" sourceRef="Task_RestoreWorkspace" targetRef="Gateway_HasWorkspace" />
+    <bpmn:sequenceFlow id="Flow_HasWorkspaceToEditClaim" name="是" sourceRef="Gateway_HasWorkspace" targetRef="Task_EditClaim" />
+    <bpmn:sequenceFlow id="Flow_NoWorkspaceToDemo" name="否" sourceRef="Gateway_HasWorkspace" targetRef="Task_LoadDemo" />
+    <bpmn:sequenceFlow id="Flow_DemoToEditClaim" sourceRef="Task_LoadDemo" targetRef="Task_EditClaim" />
+    <bpmn:sequenceFlow id="Flow_EditClaimToClaimValid" sourceRef="Task_EditClaim" targetRef="Gateway_ClaimValid" />
+    <bpmn:sequenceFlow id="Flow_ClaimValidToImportPdf" name="是" sourceRef="Gateway_ClaimValid" targetRef="Task_ImportPdf" />
+    <bpmn:sequenceFlow id="Flow_ClaimInvalidToFix" name="否" sourceRef="Gateway_ClaimValid" targetRef="Task_FixClaim" />
+    <bpmn:sequenceFlow id="Flow_FixClaimToEditClaim" sourceRef="Task_FixClaim" targetRef="Task_EditClaim" />
+    <bpmn:sequenceFlow id="Flow_ImportToParsePdf" sourceRef="Task_ImportPdf" targetRef="Task_ParsePdf" />
+    <bpmn:sequenceFlow id="Flow_ParseToParseValid" sourceRef="Task_ParsePdf" targetRef="Gateway_ParseValid" />
+    <bpmn:sequenceFlow id="Flow_ParseValidToExtract" name="是" sourceRef="Gateway_ParseValid" targetRef="Task_ExtractStudy" />
+    <bpmn:sequenceFlow id="Flow_ParseInvalidToFailure" name="否" sourceRef="Gateway_ParseValid" targetRef="Task_ParseFailure" />
+    <bpmn:sequenceFlow id="Flow_ParseFailureToImportPdf" sourceRef="Task_ParseFailure" targetRef="Task_ImportPdf" />
+    <bpmn:sequenceFlow id="Flow_ExtractToModelValid" sourceRef="Task_ExtractStudy" targetRef="Gateway_ModelValid" />
+    <bpmn:sequenceFlow id="Flow_ModelValidToQuoteVerify" name="是" sourceRef="Gateway_ModelValid" targetRef="Task_VerifyQuotes" />
+    <bpmn:sequenceFlow id="Flow_ModelInvalidToManual" name="否" sourceRef="Gateway_ModelValid" targetRef="Task_ManualFallback" />
+    <bpmn:sequenceFlow id="Flow_ManualToVerifyFields" sourceRef="Task_ManualFallback" targetRef="Task_VerifyFields" />
+    <bpmn:sequenceFlow id="Flow_QuoteVerifyToQuoteValid" sourceRef="Task_VerifyQuotes" targetRef="Gateway_QuoteValid" />
+    <bpmn:sequenceFlow id="Flow_QuoteValidToVerifyFields" name="是" sourceRef="Gateway_QuoteValid" targetRef="Task_VerifyFields" />
+    <bpmn:sequenceFlow id="Flow_QuoteInvalidToMarkMissing" name="否" sourceRef="Gateway_QuoteValid" targetRef="Task_MarkMissing" />
+    <bpmn:sequenceFlow id="Flow_MarkMissingToVerifyFields" sourceRef="Task_MarkMissing" targetRef="Task_VerifyFields" />
+    <bpmn:sequenceFlow id="Flow_VerifyFieldsToFieldsValid" sourceRef="Task_VerifyFields" targetRef="Gateway_FieldsValid" />
+    <bpmn:sequenceFlow id="Flow_FieldsValidToAudit" name="是" sourceRef="Gateway_FieldsValid" targetRef="Task_Audit" />
+    <bpmn:sequenceFlow id="Flow_FieldsInvalidToFix" name="否" sourceRef="Gateway_FieldsValid" targetRef="Task_FixFields" />
+    <bpmn:sequenceFlow id="Flow_FixFieldsToVerifyFields" sourceRef="Task_FixFields" targetRef="Task_VerifyFields" />
+    <bpmn:sequenceFlow id="Flow_AuditToReview" sourceRef="Task_Audit" targetRef="Task_ReviewResult" />
+    <bpmn:sequenceFlow id="Flow_ReviewToExport" sourceRef="Task_ReviewResult" targetRef="Task_ExportReport" />
+    <bpmn:sequenceFlow id="Flow_ExportToEnd" sourceRef="Task_ExportReport" targetRef="EndEvent_Complete" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_ZhengHeng">
+    <bpmndi:BPMNPlane id="BPMNPlane_ZhengHeng" bpmnElement="Process_ZhengHeng">
+      <bpmndi:BPMNShape id="StartEvent_OpenApp_di" bpmnElement="StartEvent_OpenApp">
+        <dc:Bounds x="80" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="64" y="225" width="68" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_RestoreWorkspace_di" bpmnElement="Task_RestoreWorkspace">
+        <dc:Bounds x="160" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_HasWorkspace_di" bpmnElement="Gateway_HasWorkspace" isMarkerVisible="true">
+        <dc:Bounds x="320" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="303" y="140" width="94" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_LoadDemo_di" bpmnElement="Task_LoadDemo">
+        <dc:Bounds x="420" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_EditClaim_di" bpmnElement="Task_EditClaim">
+        <dc:Bounds x="580" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_ClaimValid_di" bpmnElement="Gateway_ClaimValid" isMarkerVisible="true">
+        <dc:Bounds x="740" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="738" y="140" width="64" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_FixClaim_di" bpmnElement="Task_FixClaim">
+        <dc:Bounds x="580" y="40" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ImportPdf_di" bpmnElement="Task_ImportPdf">
+        <dc:Bounds x="840" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ParsePdf_di" bpmnElement="Task_ParsePdf">
+        <dc:Bounds x="1000" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_ParseValid_di" bpmnElement="Gateway_ParseValid" isMarkerVisible="true">
+        <dc:Bounds x="1160" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1157" y="140" width="67" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ParseFailure_di" bpmnElement="Task_ParseFailure">
+        <dc:Bounds x="1000" y="320" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ExtractStudy_di" bpmnElement="Task_ExtractStudy">
+        <dc:Bounds x="1260" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_ModelValid_di" bpmnElement="Gateway_ModelValid" isMarkerVisible="true">
+        <dc:Bounds x="1420" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1411" y="127" width="79" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ManualFallback_di" bpmnElement="Task_ManualFallback">
+        <dc:Bounds x="1260" y="320" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_VerifyQuotes_di" bpmnElement="Task_VerifyQuotes">
+        <dc:Bounds x="1520" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_QuoteValid_di" bpmnElement="Gateway_QuoteValid" isMarkerVisible="true">
+        <dc:Bounds x="1680" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1672" y="140" width="77" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_MarkMissing_di" bpmnElement="Task_MarkMissing">
+        <dc:Bounds x="1680" y="320" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_VerifyFields_di" bpmnElement="Task_VerifyFields">
+        <dc:Bounds x="1800" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FieldsValid_di" bpmnElement="Gateway_FieldsValid" isMarkerVisible="true">
+        <dc:Bounds x="1960" y="170" width="60" height="60" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1945" y="140" width="90" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_FixFields_di" bpmnElement="Task_FixFields">
+        <dc:Bounds x="1960" y="320" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Audit_di" bpmnElement="Task_Audit">
+        <dc:Bounds x="2060" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ReviewResult_di" bpmnElement="Task_ReviewResult">
+        <dc:Bounds x="2220" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_ExportReport_di" bpmnElement="Task_ExportReport">
+        <dc:Bounds x="2380" y="160" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndEvent_Complete_di" bpmnElement="EndEvent_Complete">
+        <dc:Bounds x="2560" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="2546" y="225" width="64" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Flow_OpenToRestore_di" bpmnElement="Flow_OpenToRestore">
+        <di:waypoint x="116" y="200" />
+        <di:waypoint x="160" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_RestoreToHasWorkspace_di" bpmnElement="Flow_RestoreToHasWorkspace">
+        <di:waypoint x="280" y="200" />
+        <di:waypoint x="320" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_HasWorkspaceToEditClaim_di" bpmnElement="Flow_HasWorkspaceToEditClaim">
+        <di:waypoint x="380" y="200" />
+        <di:waypoint x="580" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NoWorkspaceToDemo_di" bpmnElement="Flow_NoWorkspaceToDemo">
+        <di:waypoint x="350" y="230" />
+        <di:waypoint x="350" y="280" />
+        <di:waypoint x="480" y="280" />
+        <di:waypoint x="480" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_DemoToEditClaim_di" bpmnElement="Flow_DemoToEditClaim">
+        <di:waypoint x="540" y="200" />
+        <di:waypoint x="580" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_EditClaimToClaimValid_di" bpmnElement="Flow_EditClaimToClaimValid">
+        <di:waypoint x="700" y="200" />
+        <di:waypoint x="740" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ClaimValidToImportPdf_di" bpmnElement="Flow_ClaimValidToImportPdf">
+        <di:waypoint x="800" y="200" />
+        <di:waypoint x="840" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ClaimInvalidToFix_di" bpmnElement="Flow_ClaimInvalidToFix">
+        <di:waypoint x="770" y="170" />
+        <di:waypoint x="770" y="80" />
+        <di:waypoint x="700" y="80" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FixClaimToEditClaim_di" bpmnElement="Flow_FixClaimToEditClaim">
+        <di:waypoint x="580" y="80" />
+        <di:waypoint x="540" y="80" />
+        <di:waypoint x="540" y="160" />
+        <di:waypoint x="640" y="160" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ImportToParsePdf_di" bpmnElement="Flow_ImportToParsePdf">
+        <di:waypoint x="960" y="200" />
+        <di:waypoint x="1000" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ParseToParseValid_di" bpmnElement="Flow_ParseToParseValid">
+        <di:waypoint x="1120" y="200" />
+        <di:waypoint x="1160" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ParseValidToExtract_di" bpmnElement="Flow_ParseValidToExtract">
+        <di:waypoint x="1220" y="200" />
+        <di:waypoint x="1260" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ParseInvalidToFailure_di" bpmnElement="Flow_ParseInvalidToFailure">
+        <di:waypoint x="1190" y="230" />
+        <di:waypoint x="1190" y="280" />
+        <di:waypoint x="1060" y="280" />
+        <di:waypoint x="1060" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ParseFailureToImportPdf_di" bpmnElement="Flow_ParseFailureToImportPdf">
+        <di:waypoint x="1000" y="360" />
+        <di:waypoint x="960" y="360" />
+        <di:waypoint x="960" y="300" />
+        <di:waypoint x="900" y="300" />
+        <di:waypoint x="900" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExtractToModelValid_di" bpmnElement="Flow_ExtractToModelValid">
+        <di:waypoint x="1380" y="200" />
+        <di:waypoint x="1420" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ModelValidToQuoteVerify_di" bpmnElement="Flow_ModelValidToQuoteVerify">
+        <di:waypoint x="1480" y="200" />
+        <di:waypoint x="1520" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ModelInvalidToManual_di" bpmnElement="Flow_ModelInvalidToManual">
+        <di:waypoint x="1450" y="230" />
+        <di:waypoint x="1450" y="280" />
+        <di:waypoint x="1320" y="280" />
+        <di:waypoint x="1320" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ManualToVerifyFields_di" bpmnElement="Flow_ManualToVerifyFields">
+        <di:waypoint x="1380" y="360" />
+        <di:waypoint x="1440" y="360" />
+        <di:waypoint x="1440" y="440" />
+        <di:waypoint x="1860" y="440" />
+        <di:waypoint x="1860" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_QuoteVerifyToQuoteValid_di" bpmnElement="Flow_QuoteVerifyToQuoteValid">
+        <di:waypoint x="1640" y="200" />
+        <di:waypoint x="1680" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_QuoteValidToVerifyFields_di" bpmnElement="Flow_QuoteValidToVerifyFields">
+        <di:waypoint x="1740" y="200" />
+        <di:waypoint x="1800" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_QuoteInvalidToMarkMissing_di" bpmnElement="Flow_QuoteInvalidToMarkMissing">
+        <di:waypoint x="1710" y="230" />
+        <di:waypoint x="1710" y="280" />
+        <di:waypoint x="1740" y="280" />
+        <di:waypoint x="1740" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_MarkMissingToVerifyFields_di" bpmnElement="Flow_MarkMissingToVerifyFields">
+        <di:waypoint x="1800" y="360" />
+        <di:waypoint x="1840" y="360" />
+        <di:waypoint x="1840" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_VerifyFieldsToFieldsValid_di" bpmnElement="Flow_VerifyFieldsToFieldsValid">
+        <di:waypoint x="1920" y="200" />
+        <di:waypoint x="1960" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FieldsValidToAudit_di" bpmnElement="Flow_FieldsValidToAudit">
+        <di:waypoint x="2020" y="200" />
+        <di:waypoint x="2060" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FieldsInvalidToFix_di" bpmnElement="Flow_FieldsInvalidToFix">
+        <di:waypoint x="1990" y="230" />
+        <di:waypoint x="1990" y="280" />
+        <di:waypoint x="2020" y="280" />
+        <di:waypoint x="2020" y="320" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_FixFieldsToVerifyFields_di" bpmnElement="Flow_FixFieldsToVerifyFields">
+        <di:waypoint x="2080" y="360" />
+        <di:waypoint x="2120" y="360" />
+        <di:waypoint x="2120" y="300" />
+        <di:waypoint x="1860" y="300" />
+        <di:waypoint x="1860" y="240" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AuditToReview_di" bpmnElement="Flow_AuditToReview">
+        <di:waypoint x="2180" y="200" />
+        <di:waypoint x="2220" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ReviewToExport_di" bpmnElement="Flow_ReviewToExport">
+        <di:waypoint x="2340" y="200" />
+        <di:waypoint x="2380" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExportToEnd_di" bpmnElement="Flow_ExportToEnd">
+        <di:waypoint x="2500" y="200" />
+        <di:waypoint x="2560" y="200" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
